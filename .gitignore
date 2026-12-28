@@ -9,3 +9,4 @@ data/accounts.sqlite3
 *.docx
 *.txt
 !requirements.txt
+!requirements-dev.txt
