@@ -4,7 +4,7 @@ An in-memory Streamlit MVP for personalised mock interviews with Groq and an opt
 
 ## Setup
 
-Requires Python 3.11+.
+Requires Python 3.10+.
 
 ```powershell
 python -m venv .venv
@@ -17,6 +17,12 @@ python -m streamlit run app.py
 Using `python -m streamlit` works even when the `streamlit` command is not on
 PowerShell's `PATH`. If dependencies are already installed for the active
 interpreter, run `python -m streamlit run app.py` directly.
+
+For Streamlit Cloud, use `app.py` as the application entry point. The checked-in
+`.streamlit/config.toml` starts Streamlit headlessly on port `8501` and binds
+to `0.0.0.0` for the platform health check. Keep credentials in the hosting
+platform's secret/environment settings; `.env` and `.streamlit/secrets.toml`
+are excluded from version control.
 
 For Streamlit secrets, create `.streamlit/secrets.toml`:
 

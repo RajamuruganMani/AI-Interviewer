@@ -8,3 +8,4 @@ data/accounts.sqlite3
 *.pdf
 *.docx
 *.txt
+!requirements.txt
