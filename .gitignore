@@ -10,3 +10,5 @@ data/accounts.sqlite3
 *.txt
 !requirements.txt
 !requirements-dev.txt
+!prompts/
+!prompts/*.txt

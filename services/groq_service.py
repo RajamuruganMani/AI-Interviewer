@@ -1,10 +1,18 @@
 import json
 import os
 import time
-from typing import Any, Optional
+from pathlib import Path
 
-from models.schemas import CandidateProfile, Question
+from pydantic import TypeAdapter
+
+from models.schemas import CandidateProfile, InterviewConfig, Question
 from utils.validation import redact_contact_info
+
+PROMPTS_DIR: Path = Path(__file__).resolve().parent.parent / "prompts"
+
+
+def _load_prompt(name: str) -> str:
+    return (PROMPTS_DIR / name).read_text(encoding="utf-8")
 
 
 class GroqServiceError(RuntimeError):
@@ -12,7 +20,9 @@ class GroqServiceError(RuntimeError):
 
 
 class GroqService:
-    def __init__(self, api_key: Optional[str] = None, model: Optional[str] = None):
+    def __init__(
+        self, api_key: str | None = None, model: str | None = None
+    ) -> None:
         self.api_key = api_key or os.getenv("GROQ_API_KEY")
         self.model = model or os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
         self.client = None
@@ -20,7 +30,7 @@ class GroqService:
             try:
                 from groq import Groq
                 self.client = Groq(api_key=self.api_key, timeout=30)
-            except Exception:
+            except Exception:  # noqa: BLE001 -- preserve fallback if SDK setup fails.
                 self.client = None
 
     def configured(self) -> bool:
@@ -42,8 +52,11 @@ class GroqService:
                     max_tokens=max_tokens,
                     response_format={"type": "json_object"},
                 )
-                return response.choices[0].message.content
-            except Exception as exc:
+                content = response.choices[0].message.content
+                if content is None:
+                    raise ValueError("Groq response did not contain text.")
+                return content
+            except Exception as exc:  # noqa: BLE001 -- retry and normalize provider errors.
                 last_error = exc
                 if attempt == 2:
                     break
@@ -51,12 +64,14 @@ class GroqService:
         raise GroqServiceError(f"Groq request failed: {type(last_error).__name__}") from last_error
 
     @staticmethod
-    def _json(content: str) -> dict:
+    def _json(content: str) -> dict[str, object] | list[object]:
         content = content.strip()
         if content.startswith("```"):
             content = content.strip("`")
             content = content[content.find("{"):content.rfind("}") + 1]
-        return json.loads(content)
+        return TypeAdapter[dict[str, object] | list[object]](
+            dict[str, object] | list[object]
+        ).validate_json(content)
 
     def analyse_resume(self, resume_text: str, name: str, target_role: str) -> CandidateProfile:
         safe_text = redact_contact_info(resume_text[:50000])
@@ -73,18 +88,25 @@ class GroqService:
                 projects=[],
                 summary=f"Resume extracted for the {target_role} role. Review the profile and correct it before continuing.",
             )
-        prompt = open("prompts/resume_analysis.txt", encoding="utf-8").read()
+        prompt = _load_prompt("resume_analysis.txt")
         raw = self._chat(prompt, json.dumps({
             "candidate_name": name,
             "target_role": target_role,
             "resume": safe_text,
         }))
         data = self._json(raw)
+        if not isinstance(data, dict):
+            raise GroqServiceError("Groq resume response must be a JSON object.")
         data.update(candidate_id=data.get("candidate_id") or "", name=name, target_role=target_role)
-        return CandidateProfile.model_validate(data) if hasattr(CandidateProfile, "model_validate") else CandidateProfile.parse_obj(data)
+        return CandidateProfile.model_validate(data)
 
-    def plan_interview(self, profile: CandidateProfile, config, job_description: str = "") -> list[Question]:
-        prompt = open("prompts/interview_plan.txt", encoding="utf-8").read()
+    def plan_interview(
+        self,
+        profile: CandidateProfile,
+        config: InterviewConfig,
+        job_description: str = "",
+    ) -> list[Question]:
+        prompt = _load_prompt("interview_plan.txt")
         if not self.configured():
             role = profile.target_role
             templates = [
@@ -104,31 +126,43 @@ class GroqService:
             ]
         raw = self._chat(prompt, json.dumps({
             "target_role": profile.target_role,
-            "profile": profile.model_dump() if hasattr(profile, "model_dump") else profile.dict(),
+            "profile": profile.model_dump(),
             "difficulty": config.difficulty,
             "language": config.language,
             "question_count": config.question_count,
             "job_description": job_description,
         }, default=str), temperature=0.5)
         data = self._json(raw)
-        items = data.get("questions", data if isinstance(data, list) else [])
-        questions = []
+        if isinstance(data, list):
+            items = data
+        else:
+            raw_items = data.get("questions", [])
+            items = TypeAdapter[list[object]](list[object]).validate_python(raw_items)
+
+        questions: list[Question] = []
         for index, item in enumerate(items[:config.question_count], start=1):
-            item.setdefault("question_id", f"q{index:02d}")
-            questions.append(Question.model_validate(item) if hasattr(Question, "model_validate") else Question.parse_obj(item))
+            question_data = TypeAdapter[dict[str, object]](
+                dict[str, object]
+            ).validate_python(item)
+            question_data.setdefault("question_id", f"q{index:02d}")
+            questions.append(Question.model_validate(question_data))
         return questions
 
     def follow_up(self, question: Question, answer: str) -> str:
-        prompt = open("prompts/follow_up.txt", encoding="utf-8").read()
+        prompt = _load_prompt("follow_up.txt")
         raw = self._chat(prompt, json.dumps({
-            "question": question.model_dump() if hasattr(question, "model_dump") else question.dict(),
+            "question": question.model_dump(),
             "answer": answer,
         }))
         data = self._json(raw)
+        if not isinstance(data, dict):
+            raise GroqServiceError("Groq follow-up response must be a JSON object.")
         return str(data.get("clarification_question", "")).strip()
 
-    def evaluate_answer(self, question: Question, turn_answer: str) -> dict:
-        prompt = open("prompts/evaluation.txt", encoding="utf-8").read()
+    def evaluate_answer(
+        self, question: Question, turn_answer: str
+    ) -> dict[str, object]:
+        prompt = _load_prompt("evaluation.txt")
         words = [word for word in turn_answer.split() if word.strip()]
         normalized_answer = " ".join(turn_answer.casefold().split()).strip(" .,!?;:'\"")
         placeholders = {
@@ -177,8 +211,11 @@ class GroqService:
                 "improved_answer_outline": "State the approach, explain why it fits, describe trade-offs, and add one concrete result.",
             }
         raw = self._chat(prompt, json.dumps({
-            "question": question.model_dump() if hasattr(question, "model_dump") else question.dict(),
+            "question": question.model_dump(),
             "candidate_answer": turn_answer,
         }))
-        return self._json(raw)
+        data = self._json(raw)
+        if not isinstance(data, dict):
+            raise GroqServiceError("Groq evaluation response must be a JSON object.")
+        return data
 

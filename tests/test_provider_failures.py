@@ -1,6 +1,71 @@
-from services.groq_service import GroqService, GroqServiceError
-from services.avatar_service import AvatarService, AvatarServiceError
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from pydantic import ValidationError
+
 from models.schemas import CandidateProfile, InterviewConfig, Question
+from services.avatar_service import AvatarService, AvatarServiceError
+from services.groq_service import GroqService, GroqServiceError
+
+_GROQ_CHAT = GroqService._chat
+
+
+def test_groq_null_content_is_retried_and_reported_without_network(monkeypatch):
+    service = GroqService()
+    response = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content=None))]
+    )
+    create = Mock(return_value=response)
+    service.client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=create))
+    )
+    monkeypatch.setattr("services.groq_service.time.sleep", lambda _: None)
+
+    with pytest.raises(GroqServiceError, match="ValueError"):
+        _GROQ_CHAT(service, "system", "user")
+
+    assert create.call_count == 3
+
+
+def test_groq_json_rejects_non_object_or_array_response():
+    with pytest.raises(ValidationError):
+        GroqService._json("null")
+
+
+def test_groq_interview_plan_rejects_non_array_questions(monkeypatch):
+    service = GroqService()
+    service.client = object()
+    monkeypatch.setattr(
+        service, "_chat", lambda *args, **kwargs: '{"questions": "not an array"}'
+    )
+
+    with pytest.raises(ValidationError):
+        service.plan_interview(
+            CandidateProfile(name="Test", target_role="Developer"),
+            InterviewConfig(question_count=1),
+        )
+
+
+def test_mocked_groq_interview_plan_validates_questions(monkeypatch):
+    service = GroqService()
+    service.client = object()
+    monkeypatch.setattr(
+        service,
+        "_chat",
+        lambda *args, **kwargs: (
+            '{"questions": [{"category": "technical", "text": "Design an API?"}]}'
+        ),
+    )
+
+    questions = service.plan_interview(
+        CandidateProfile(name="Test", target_role="Developer"),
+        InterviewConfig(question_count=1),
+    )
+
+    assert len(questions) == 1
+    assert questions[0].question_id == "q01"
+    assert questions[0].text == "Design an API?"
 
 
 def test_unconfigured_groq_uses_explicit_demo_fallback(monkeypatch):

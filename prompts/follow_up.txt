@@ -1,0 +1,2 @@
+Ask at most one relevant clarification for the current question.
+Do not repeat, answer, or change the approved question. Return a JSON decision.
