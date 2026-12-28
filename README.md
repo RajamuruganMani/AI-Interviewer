@@ -1,5 +1,7 @@
 # AI Mock Interviewer
 
+[![CI](https://github.com/RajamuruganMani/AI-Interviewer/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/RajamuruganMani/AI-Interviewer/actions/workflows/ci.yml)
+
 An in-memory Streamlit MVP for personalised mock interviews with Groq and an optional Beyond Presence avatar integration.
 
 ## Setup
