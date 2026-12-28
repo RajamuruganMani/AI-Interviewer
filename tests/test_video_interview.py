@@ -1,14 +1,36 @@
+from unittest.mock import Mock
+
+import pytest
 from streamlit.testing.v1 import AppTest
 
 
-def test_video_interview_has_no_question_or_transcript_form():
+def assert_no_app_errors(app: AppTest) -> None:
+    errors = [f"Streamlit error: {error.value}" for error in app.error]
+    errors.extend(
+        f"Streamlit exception: {exception.value}" for exception in app.exception
+    )
+    assert not errors, "\n".join(errors)
+
+
+def test_video_interview_has_no_question_or_transcript_form(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(
+        "services.avatar_service._setting", Mock(return_value=None)
+    )
+    monkeypatch.setattr(
+        "views.video_interview.AvatarService.configured",
+        Mock(return_value=False),
+    )
+    monkeypatch.setattr(
+        "views.video_interview.AvatarService.embed_url",
+        Mock(return_value="https://example.test/mock-avatar"),
+    )
+
     app = AppTest.from_string(
         "import streamlit as st\n"
         "from models.schemas import CandidateProfile, InterviewConfig, InterviewSession, Question\n"
-        "from services.avatar_service import AvatarService\n"
         "from views.video_interview import render\n"
-        "AvatarService.configured = lambda self: False\n"
-        "AvatarService.embed_url = lambda self: 'https://example.test/mock-avatar'\n"
         "st.session_state.interview = InterviewSession(\n"
         "    session_id='video-test',\n"
         "    profile=CandidateProfile(name='Test Candidate', target_role='Developer'),\n"
@@ -18,23 +40,34 @@ def test_video_interview_has_no_question_or_transcript_form():
         "render()\n"
     ).run()
 
-    assert not app.error
+    assert_no_app_errors(app)
     assert not app.text_area
     rendered_messages = "\n".join(element.value for element in app.markdown)
     assert "Do not show this question" not in rendered_messages
     assert "Live video is not configured" in "\n".join(element.value for element in app.warning)
 
 
-def test_video_interview_shows_three_minute_timer():
+def test_video_interview_shows_three_minute_timer(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(
+        "services.avatar_service._setting", Mock(return_value=None)
+    )
+    monkeypatch.setattr(
+        "views.video_interview.AvatarService.configured",
+        Mock(return_value=True),
+    )
+    embed_url_mock = Mock(return_value="https://example.test/mock-avatar")
+    monkeypatch.setattr(
+        "views.video_interview.AvatarService.embed_url", embed_url_mock
+    )
+    iframe_mock = Mock()
+    monkeypatch.setattr("streamlit.components.v1.iframe", iframe_mock)
+
     app = AppTest.from_string(
         "import streamlit as st\n"
         "from models.schemas import CandidateProfile, InterviewConfig, InterviewSession\n"
-        "from services.avatar_service import AvatarService\n"
-        "import streamlit.components.v1 as components\n"
         "from views.video_interview import render\n"
-        "AvatarService.configured = lambda self: True\n"
-        "AvatarService.embed_url = lambda self: 'https://example.test/mock-avatar'\n"
-        "components.iframe = lambda *args, **kwargs: st.markdown('Live video embed')\n"
         "st.session_state.interview = InterviewSession(\n"
         "    session_id='video-timer-test',\n"
         "    profile=CandidateProfile(name='Test Candidate', target_role='Developer'),\n"
@@ -43,20 +76,35 @@ def test_video_interview_shows_three_minute_timer():
         "render()\n"
     ).run()
 
-    assert not app.error
+    assert_no_app_errors(app)
     rendered_messages = "\n".join(element.value for element in app.markdown)
     assert "03:00" in rendered_messages
+    embed_url_mock.assert_called_once_with()
+    iframe_mock.assert_called_once_with(
+        "https://example.test/mock-avatar", height=560, scrolling=False
+    )
 
 
-def test_video_interview_ends_when_its_deadline_expires():
+def test_video_interview_ends_when_its_deadline_expires(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(
+        "services.avatar_service._setting", Mock(return_value=None)
+    )
+    monkeypatch.setattr(
+        "views.video_interview.AvatarService.configured",
+        Mock(return_value=True),
+    )
+    monkeypatch.setattr(
+        "views.video_interview.AvatarService.embed_url",
+        Mock(return_value="https://example.test/mock-avatar"),
+    )
+
     app = AppTest.from_string(
         "import time\n"
         "import streamlit as st\n"
         "from models.schemas import CandidateProfile, InterviewConfig, InterviewSession\n"
-        "from services.avatar_service import AvatarService\n"
         "from views.video_interview import render, render_complete\n"
-        "AvatarService.configured = lambda self: True\n"
-        "AvatarService.embed_url = lambda self: 'https://example.test/mock-avatar'\n"
         "if 'interview' not in st.session_state:\n"
         "    st.session_state.interview = InterviewSession(\n"
         "        session_id='expired-video-test',\n"
@@ -71,7 +119,7 @@ def test_video_interview_ends_when_its_deadline_expires():
         "    render_complete()\n"
     ).run()
 
-    assert not app.error
+    assert_no_app_errors(app)
     assert app.session_state["screen"] == "video_complete"
     assert app.session_state["interview"].state == "Complete"
     assert not app.text_area
